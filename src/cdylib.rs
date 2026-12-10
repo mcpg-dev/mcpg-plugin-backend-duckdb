@@ -124,18 +124,10 @@ mcpg_plugin_sdk::declare_plugin! {
     plugin_id: "dev.mcpg.backend.duckdb",
     plugin_version: env!("CARGO_PKG_VERSION"),
     descriptor_yaml: include_str!("../plugin.yaml"),
-    capabilities: &[
-        // Unscoped filesystem read — the readable paths (database file, attached
-        // sources) are operator-configured per binding, so the static
-        // declaration carries no path list. The precise `FilesystemRead{paths}`
-        // is config-origin/runtime-derived from the resolved binding (like every
-        // other file-backed backend); the plugin.yaml declares only
-        // `network_outbound`.
-        ::mcpg_plugin_protocol::capability::Capability::FilesystemRead {
-            paths: ::std::vec::Vec::new(),
-        },
-        ::mcpg_plugin_protocol::capability::Capability::NetworkOutbound,
-    ],
+    // Must equal plugin.yaml `required_capabilities`: the packaged loader
+    // refuses any difference. The `FilesystemRead{paths}` grant comes from the
+    // resolved binding at runtime, like every other file-backed backend.
+    capabilities: &[::mcpg_plugin_protocol::capability::Capability::NetworkOutbound],
     // This kind may appear as a backend pipeline step, so it must declare
     // `pipeline_capable`. Every other fact is the behaviour-neutral default
     // (health Skip — embedded/in-process, opened per call; label = kind; no

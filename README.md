@@ -233,7 +233,7 @@ kind). The backend config fields are flattened next to
             input_transform: "${arguments}"
           - id: summarize
             kind: transform
-            expression: "{ 'top_region': steps.load.response.rows[0] }"
+            expression: "{ 'top_region': steps.load.output.response.rows[0] }"
 ```
 
 ### As a resource
