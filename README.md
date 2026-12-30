@@ -370,14 +370,15 @@ open / query failures are logged and retried on the next tick.
 {
   "toolName": "analytics.region_revenue",
   "profile":  "analytics.region_revenue",
-  "request":  { "database": ":memory:" },
+  "request":  { "database": ":memory:" },  // `[redacted]` for a file or an address
   "response": {
     "rows":  [ { "region": "emea", "revenue": 1200 } ],
     "count": 1,
     "truncated": false,
     "durationMs": 12
   },
-  "downstreamError": null,        // non-null ⇒ isError:true (duckdb_error / transport_error)
+  "downstreamError": null,        // non-null ⇒ isError:true (duckdb_error / transport_error);
+                                  // names the step and DuckDB's kind of error, not the statement
   "downstreamErrors": [],
   "error": null
 }

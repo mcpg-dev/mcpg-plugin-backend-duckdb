@@ -101,13 +101,11 @@ fn open_connection(
             .map_err(|e| format!("DuckDB config (read-only) failed: {e}"))?;
     }
 
-    let conn = Connection::open_with_flags(database, config).map_err(|e| {
-        mcpg_plugin_protocol::redact::redact_in_text(&format!("DuckDB open failed: {e}"))
-    })?;
+    let conn = Connection::open_with_flags(database, config).map_err(|e| step_error("open", &e))?;
 
     for (i, sql) in init_sql.iter().enumerate() {
         conn.execute_batch(sql)
-            .map_err(|e| format!("DuckDB init_sql[{i}] failed: {e}"))?;
+            .map_err(|e| step_error(&format!("init_sql[{i}]"), &e))?;
     }
 
     for a in attach {
@@ -121,10 +119,26 @@ fn open_connection(
         let mode = if a.read_only { " (READ_ONLY)" } else { "" };
         let stmt = format!("ATTACH '{}' AS {}{}", sql_quote(&a.source), a.alias, mode);
         conn.execute_batch(&stmt)
-            .map_err(|e| format!("DuckDB attach `{}` failed: {e}", a.alias))?;
+            .map_err(|e| step_error(&format!("attach `{}`", a.alias), &e))?;
     }
 
     Ok(conn)
+}
+
+/// The error of one step, with DuckDB's kind of error and not its text: the
+/// text quotes the database address or the operator's statement, and both can
+/// hold a secret (`CREATE SECRET`, a token, a password in an `ATTACH`).
+fn step_error(step: &str, error: &duckdb::Error) -> String {
+    let text = error.to_string();
+    let kind = text
+        .split_once(": ")
+        .map(|(kind, _)| kind)
+        .filter(|kind| {
+            kind.ends_with("Error") && kind.chars().all(|c| c.is_ascii_alphabetic() || c == ' ')
+        })
+        .unwrap_or("error");
+    tracing::warn!(target: "mcpg::duckdb", step, kind, "a DuckDB step failed");
+    format!("DuckDB {step} failed: {kind}")
 }
 
 /// Resolved catalog-introspection filters for one call. Each is an optional
@@ -352,12 +366,12 @@ pub fn run_query_on_conn(
 ) -> Result<QueryOutcome, String> {
     let mut stmt = conn
         .prepare(statement)
-        .map_err(|e| format!("DuckDB prepare failed: {e}"))?;
+        .map_err(|e| step_error("prepare", &e))?;
 
     let values: Vec<DuckValue> = bound.iter().map(bind_value).collect();
     let mut rows = stmt
         .query(params_from_iter(values))
-        .map_err(|e| format!("DuckDB query failed: {e}"))?;
+        .map_err(|e| step_error("query", &e))?;
 
     // Column names are stable for the whole result set; capture them up front so
     // the immutable borrow they take does not collide with `rows.next()` below.
@@ -368,10 +382,7 @@ pub fn run_query_on_conn(
     let mut out = Vec::new();
     let mut truncated = false;
     let mut row_count = 0usize;
-    while let Some(row) = rows
-        .next()
-        .map_err(|e| format!("DuckDB row read failed: {e}"))?
-    {
+    while let Some(row) = rows.next().map_err(|e| step_error("row read", &e))? {
         row_count += 1;
         if out.len() >= max_rows {
             truncated = true;
@@ -764,6 +775,35 @@ mod tests {
         assert_eq!(oc.row_count, 1);
         assert_eq!(oc.rows[0]["region"], json!("emea"));
         assert_eq!(oc.rows[0]["amount"], json!(100));
+    }
+
+    #[test]
+    fn an_error_names_its_kind_and_not_the_statement() {
+        let error = outcome("SELECT 'in-the-statement' FROM missing", false, vec![])
+            .expect_err("the table does not exist");
+        assert_eq!(error, "DuckDB prepare failed: Catalog Error");
+
+        let run = |init_sql: &[String], attach: &[DuckDbAttach]| {
+            run_query_blocking(
+                ":memory:",
+                false,
+                true,
+                init_sql,
+                attach,
+                "SELECT 1",
+                vec![],
+                1,
+            )
+            .expect_err("the set-up fails")
+        };
+        let init = ["ATTACH '/nonexistent/in-the-statement.db' AS x".to_owned()];
+        assert_eq!(run(&init, &[]), "DuckDB init_sql[0] failed: IO Error");
+        let attach = DuckDbAttach {
+            source: "/nonexistent/in-the-source.db".to_owned(),
+            alias: "x".to_owned(),
+            read_only: false,
+        };
+        assert_eq!(run(&[], &[attach]), "DuckDB attach `x` failed: IO Error");
     }
 
     #[test]

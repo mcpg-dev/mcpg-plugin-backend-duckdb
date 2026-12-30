@@ -3,6 +3,7 @@
 //! gateway's `is_error` signal (same contract as the oracle/snowflake/http
 //! backends).
 
+use mcpg_plugin_protocol::redact::REDACTED;
 use serde_json::{Value, json};
 
 /// Build a downstream-error object for the envelope's `downstreamError` slot.
@@ -152,7 +153,9 @@ pub fn build_result_envelope(
         "toolName": tool_name,
         "profile": profile_name,
         "request": {
-            "database": database,
+            // A path of the operator, or an address that can hold a token
+            // (`md:db?motherduck_token=…`).
+            "database": if database == ":memory:" { database } else { REDACTED },
         },
         "response": response,
         "downstreamError": downstream_error,
@@ -233,6 +236,7 @@ mod tests {
             None,
         );
         assert_eq!(env["response"]["truncated"], json!(true));
+        assert_eq!(env["request"]["database"], json!(REDACTED));
     }
 
     #[test]

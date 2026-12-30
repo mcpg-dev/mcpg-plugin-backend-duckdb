@@ -680,6 +680,7 @@ impl BackendPlugin for DuckDbBackendPlugin {
                 let bound = match eval_param_binds(&profile.compiled_params, &arguments) {
                     Ok(b) => b,
                     Err(message) => {
+                        tracing::warn!(tool = %tool_name, profile = backend_name, error = %message, "an expression of the configuration failed");
                         return self
                             .finish_error(
                                 &profile,

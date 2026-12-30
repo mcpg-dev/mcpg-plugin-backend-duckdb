@@ -60,14 +60,47 @@ pub fn evaluate_params(params: &[CompiledParam], arguments: &Value) -> Result<Ve
         .map(|p| {
             let mut ctx = CelContext::default();
             ctx.add_variable("arguments", args_cel.clone())
-                .map_err(|e| format!("params[{}]: bind arguments: {e}", p.index))?;
-            let out = p
-                .program
-                .execute(&ctx)
-                .map_err(|e| format!("params[{}] failed: {e} (source: {})", p.index, p.source))?;
+                .map_err(|_| format!("params[{}]: the arguments cannot be read", p.index))?;
+            let out = p.program.execute(&ctx).map_err(|e| {
+                let reason = failure_reason(&e, &p.source, arguments);
+                format!("params[{}]: {reason}", p.index)
+            })?;
             Ok(cel_to_json(out))
         })
         .collect()
+}
+
+/// Why an expression failed, in words for the caller of a tool: never its
+/// source, a value, or the text of the CEL library, which quotes values.
+fn failure_reason(error: &cel::ExecutionError, source: &str, arguments: &Value) -> String {
+    use cel::ExecutionError as E;
+    match error {
+        E::NoSuchKey(name) if arguments.get(name.as_str()).is_none() && reads(source, name) => {
+            format!("the argument '{name}' is missing")
+        }
+        E::NoSuchKey(_) => "a value that it reads is missing".to_owned(),
+        E::UnexpectedType { .. }
+        | E::UnsupportedTargetType { .. }
+        | E::NotSupportedAsMethod { .. }
+        | E::NoSuchOverload
+        | E::ValuesNotComparable(..)
+        | E::UnsupportedBinaryOperator(..) => {
+            "it does not accept the type of an argument or another value".to_owned()
+        }
+        _ => "it has no result for this call".to_owned(),
+    }
+}
+
+/// Whether `source` reads the argument as a plain `arguments.<name>`.
+fn reads(source: &str, name: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let plain = format!("arguments.{name}");
+    name.chars().all(part)
+        && (1..=64).contains(&name.len())
+        && source.match_indices(&plain).any(|(at, _)| {
+            !source[..at].ends_with(|c| part(c) || c == '.')
+                && !source[at + plain.len()..].starts_with(part)
+        })
 }
 
 /// Convert one JSON value into a scalar DuckDB bind. Scalars only — SQL
@@ -189,10 +222,25 @@ mod tests {
     }
 
     #[test]
-    fn runtime_failure_reports_source() {
-        let compiled = compile_params(&["arguments.missing.deeply".to_owned()]).unwrap();
-        let err = evaluate_params(&compiled, &json!({})).unwrap_err();
-        assert!(err.contains("params[0]") && err.contains("arguments.missing"));
+    fn a_failure_names_the_argument_and_not_the_source() {
+        for (source, want) in [
+            (
+                "'in-the-source' + arguments.missing.deeply",
+                "params[0]: the argument 'missing' is missing",
+            ),
+            (
+                "'in-the-source' + arguments.n",
+                "params[0]: it does not accept the type of an argument or another value",
+            ),
+            (
+                "arguments['in-the-source']",
+                "params[0]: a value that it reads is missing",
+            ),
+        ] {
+            let compiled = compile_params(&[source.to_owned()]).unwrap();
+            let err = evaluate_params(&compiled, &json!({"n": 1})).unwrap_err();
+            assert_eq!(err, want, "{source}");
+        }
     }
 
     #[test]
